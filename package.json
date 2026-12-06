@@ -1,0 +1,18 @@
+{
+  "name": "paircode-collaborative-ide",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Production-grade Real-Time Collaborative Code Editor with Sandboxed Docker Execution",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=server & npm run dev --workspace=client",
+    "dev:server": "npm run dev --workspace=server",
+    "dev:client": "npm run dev --workspace=client",
+    "build": "npm run build --workspace=server && npm run build --workspace=client",
+    "build:sandboxes": "./sandboxes/build.sh",
+    "test": "npm test --workspace=server"
+  }
+}

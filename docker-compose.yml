@@ -1,0 +1,56 @@
+services:
+  sandbox-python:
+    build:
+      context: ./sandboxes/python
+    image: paircode-sandbox-python:latest
+    profiles: ["sandboxes"]
+
+  sandbox-node:
+    build:
+      context: ./sandboxes/node
+    image: paircode-sandbox-node:latest
+    profiles: ["sandboxes"]
+
+  sandbox-cpp:
+    build:
+      context: ./sandboxes/cpp
+    image: paircode-sandbox-cpp:latest
+    profiles: ["sandboxes"]
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    ports:
+      - "4000:4000"
+    environment:
+      - PORT=4000
+      - HOST=0.0.0.0
+      - CORS_ORIGIN=http://localhost:5173
+      - SNAPSHOT_DIR=/app/data
+      - SANDBOX_PYTHON_IMAGE=paircode-sandbox-python:latest
+      - SANDBOX_NODE_IMAGE=paircode-sandbox-node:latest
+      - SANDBOX_CPP_IMAGE=paircode-sandbox-cpp:latest
+      - EXECUTION_TIMEOUT_MS=5000
+      - MAX_CONCURRENT_EXECUTIONS=8
+    volumes:
+      # Required for spawning ephemeral sibling sandbox containers
+      - /var/run/docker.sock:/var/run/docker.sock
+      - paircode_snapshots:/app/data
+    restart: unless-stopped
+
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+      args:
+        - VITE_API_URL=http://localhost:4000
+        - VITE_WS_URL=ws://localhost:4000
+    ports:
+      - "5173:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  paircode_snapshots:
