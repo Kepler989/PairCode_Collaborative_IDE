@@ -188,7 +188,7 @@ CORS_ORIGIN="https://your-app.vercel.app,https://*.vercel.app" docker compose up
 ### 2. Deploy the Frontend (`/client`) on Vercel
 
 1. Push your repo to GitHub and import it in [Vercel](https://vercel.com/new).
-2. Leave **Root Directory** at `.` (uses root `vercel.json`) **or** set **Root Directory** to `client` (uses `client/vercel.json`) — both work automatically.
+2. When Vercel shows **"Multiple applications detected"** (`client` and `server`), click **`Import single project →`** next to **`client`** (this sets **Root Directory** to `client` and uses `client/vercel.json`, leaving `server` on Render/VPS).
 3. Add the environment variables in **Vercel Project Settings → Environment Variables**:
    - `VITE_API_URL` = `https://your-backend-domain.com` (no trailing slash)
    - `VITE_WS_URL` = `wss://your-backend-domain.com` (optional — automatically derived from `VITE_API_URL` if omitted)

@@ -8,6 +8,7 @@ dist/
 .DS_Store
 data/
 server/data/
+*.tsbuildinfo
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
