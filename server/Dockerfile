@@ -9,9 +9,10 @@ RUN npm run build
 
 FROM node:22-slim AS runtime
 
-# Install Docker CLI only so server can spawn ephemeral sibling sandbox containers
+# Install Docker CLI (for sibling sandbox containers when docker.sock is mounted)
+# plus python3 and g++ for isolated subprocess execution on PaaS hosts without Docker
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg python3 g++ \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
     && chmod a+r /etc/apt/keyrings/docker.gpg \

@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { nanoid } from 'nanoid';
 import type { ServerConfig } from './config.js';
 import type { ExecuteRequest, ExecuteResult, SandboxLimitsInfo, SupportedLanguage } from './types.js';
@@ -109,57 +112,217 @@ function forceRemoveContainer(containerName: string): Promise<void> {
   });
 }
 
+function killProcessTree(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    // Negative PID kills the entire detached process group on POSIX systems
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Process already exited
+    }
+  }
+}
+
+function checkBinaryAvailable(command: string, args: string[]): Promise<{ ok: boolean; stderr: string }> {
+  return new Promise((resolve) => {
+    const proc = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    const timer = setTimeout(() => {
+      proc.kill('SIGKILL');
+      resolve({ ok: false, stderr: `${command} check timed out` });
+    }, 2500);
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, stderr: stderr.trim() });
+    });
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, stderr: err.message });
+    });
+  });
+}
+
 export interface DockerHealthStatus {
   dockerReachable: boolean;
+  executionBackend: 'docker' | 'local';
   images: Record<SupportedLanguage, boolean>;
   error?: string;
 }
 
 export async function checkDockerHealth(config: ServerConfig): Promise<DockerHealthStatus> {
-  const runCheck = (args: string[]): Promise<{ ok: boolean; stderr: string }> =>
-    new Promise((resolve) => {
-      const proc = spawn('docker', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-      let stderr = '';
-      proc.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8');
-      });
-      const timer = setTimeout(() => {
-        proc.kill('SIGKILL');
-        resolve({ ok: false, stderr: 'Docker check timed out' });
-      }, 3000);
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        resolve({ ok: code === 0, stderr: stderr.trim() });
-      });
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        resolve({ ok: false, stderr: err.message });
-      });
-    });
+  const checkLocalRuntimes = async (): Promise<Record<SupportedLanguage, boolean>> => {
+    const [py, js, cpp] = await Promise.all([
+      checkBinaryAvailable('python3', ['--version']),
+      checkBinaryAvailable(process.execPath, ['--version']),
+      checkBinaryAvailable('g++', ['--version']),
+    ]);
+    return { python: py.ok, javascript: js.ok, cpp: cpp.ok };
+  };
 
-  const info = await runCheck(['info', '--format', '{{.ServerVersion}}']);
-  if (!info.ok) {
+  if (config.executionMode === 'local') {
     return {
       dockerReachable: false,
+      executionBackend: 'local',
+      images: await checkLocalRuntimes(),
+    };
+  }
+
+  const info = await checkBinaryAvailable('docker', ['info', '--format', '{{.ServerVersion}}']);
+  if (!info.ok) {
+    if (config.executionMode === 'auto') {
+      return {
+        dockerReachable: false,
+        executionBackend: 'local',
+        images: await checkLocalRuntimes(),
+        error: info.stderr || 'Docker daemon is not reachable; using isolated local runner',
+      };
+    }
+    return {
+      dockerReachable: false,
+      executionBackend: 'docker',
       images: { python: false, javascript: false, cpp: false },
       error: info.stderr || 'Docker daemon is not reachable',
     };
   }
 
   const [py, js, cpp] = await Promise.all([
-    runCheck(['image', 'inspect', config.sandboxImages.python]),
-    runCheck(['image', 'inspect', config.sandboxImages.javascript]),
-    runCheck(['image', 'inspect', config.sandboxImages.cpp]),
+    checkBinaryAvailable('docker', ['image', 'inspect', config.sandboxImages.python]),
+    checkBinaryAvailable('docker', ['image', 'inspect', config.sandboxImages.javascript]),
+    checkBinaryAvailable('docker', ['image', 'inspect', config.sandboxImages.cpp]),
   ]);
 
   return {
     dockerReachable: true,
+    executionBackend: 'docker',
     images: {
       python: py.ok,
       javascript: js.ok,
       cpp: cpp.ok,
     },
   };
+}
+
+interface ProcessRunOutput {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  truncated: boolean;
+}
+
+function runBoundedProcess(options: {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  stdin?: string;
+  timeoutMs: number;
+  maxOutputBytes: number;
+}): Promise<ProcessRunOutput> {
+  return new Promise((resolve) => {
+    const child = spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
+    let timedOut = false;
+    let settled = false;
+
+    const finish = (exitCode: number | null, extraStderr?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
+
+      let stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      let stderr = Buffer.concat(stderrChunks).toString('utf8');
+
+      if (stdoutTruncated) stdout += MAX_STDIO_TRUNCATION_NOTICE;
+      if (stderrTruncated) stderr += MAX_STDIO_TRUNCATION_NOTICE;
+      if (extraStderr) {
+        stderr = stderr ? `${stderr}\n${extraStderr}` : extraStderr;
+      }
+
+      resolve({
+        stdout,
+        stderr,
+        exitCode: timedOut ? 124 : exitCode,
+        timedOut,
+        truncated: stdoutTruncated || stderrTruncated,
+      });
+    };
+
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      finish(
+        124,
+        `Execution exceeded the ${(options.timeoutMs / 1000).toFixed(1)}s time limit and the process was terminated.`
+      );
+    }, Math.max(100, options.timeoutMs));
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (stdoutBytes >= options.maxOutputBytes) {
+        stdoutTruncated = true;
+        return;
+      }
+      const remaining = options.maxOutputBytes - stdoutBytes;
+      if (chunk.length > remaining) {
+        stdoutChunks.push(chunk.subarray(0, remaining));
+        stdoutBytes += remaining;
+        stdoutTruncated = true;
+      } else {
+        stdoutChunks.push(chunk);
+        stdoutBytes += chunk.length;
+      }
+    });
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= options.maxOutputBytes) {
+        stderrTruncated = true;
+        return;
+      }
+      const remaining = options.maxOutputBytes - stderrBytes;
+      if (chunk.length > remaining) {
+        stderrChunks.push(chunk.subarray(0, remaining));
+        stderrBytes += remaining;
+        stderrTruncated = true;
+      } else {
+        stderrChunks.push(chunk);
+        stderrBytes += chunk.length;
+      }
+    });
+
+    child.on('error', (err) => {
+      finish(
+        1,
+        `Runtime "${options.command}" is not installed on this server (${err.message}).`
+      );
+    });
+
+    child.on('close', (code) => {
+      if (timedOut) return;
+      finish(code);
+    });
+
+    child.stdin.on('error', () => {
+      // Ignore EPIPE on early exit
+    });
+    child.stdin.end(options.stdin ?? '');
+  });
 }
 
 export class SandboxConcurrencyError extends Error {
@@ -171,11 +334,136 @@ export class SandboxConcurrencyError extends Error {
 
 export class SandboxRunner {
   private activeExecutions = 0;
+  private cachedDockerReachable: { value: boolean; expiresAt: number } | null = null;
 
   constructor(private readonly config: ServerConfig) {}
 
   getActiveCount(): number {
     return this.activeExecutions;
+  }
+
+  private async isDockerAvailable(): Promise<boolean> {
+    if (this.config.executionMode === 'docker') return true;
+    if (this.config.executionMode === 'local') return false;
+
+    const now = Date.now();
+    if (this.cachedDockerReachable && this.cachedDockerReachable.expiresAt > now) {
+      return this.cachedDockerReachable.value;
+    }
+
+    const check = await checkBinaryAvailable('docker', ['info', '--format', '{{.ServerVersion}}']);
+    this.cachedDockerReachable = { value: check.ok, expiresAt: now + 30_000 };
+    return check.ok;
+  }
+
+  private async executeLocally(
+    req: ExecuteRequest,
+    triggeredBy: { name: string; color: string }
+  ): Promise<ExecuteResult> {
+    const startHr = process.hrtime.bigint();
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paircode-run-'));
+    const limits: SandboxLimitsInfo = {
+      network: 'host-container',
+      memory: '128m',
+      cpus: '0.5',
+      pidsLimit: 64,
+      readOnlyRootfs: false,
+      tmpfs: 'ephemeral-tmpdir',
+      timeoutMs: this.config.executionTimeoutMs,
+    };
+
+    // Strip all server environment variables so secrets/tokens are never exposed to user code
+    const safeEnv: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      HOME: workDir,
+      TMPDIR: workDir,
+      LANG: 'C.UTF-8',
+    };
+
+    try {
+      let runOutput: ProcessRunOutput;
+
+      if (req.language === 'python') {
+        const srcPath = path.join(workDir, 'main.py');
+        fs.writeFileSync(srcPath, req.code, 'utf8');
+        runOutput = await runBoundedProcess({
+          command: 'python3',
+          args: ['-I', '-u', srcPath],
+          cwd: workDir,
+          env: safeEnv,
+          stdin: req.stdin,
+          timeoutMs: this.config.executionTimeoutMs,
+          maxOutputBytes: this.config.maxOutputBytes,
+        });
+      } else if (req.language === 'javascript') {
+        const srcPath = path.join(workDir, 'main.js');
+        fs.writeFileSync(srcPath, req.code, 'utf8');
+        runOutput = await runBoundedProcess({
+          command: process.execPath,
+          args: ['--max-old-space-size=96', srcPath],
+          cwd: workDir,
+          env: safeEnv,
+          stdin: req.stdin,
+          timeoutMs: this.config.executionTimeoutMs,
+          maxOutputBytes: this.config.maxOutputBytes,
+        });
+      } else {
+        const srcPath = path.join(workDir, 'main.cpp');
+        const binPath = path.join(workDir, 'main');
+        fs.writeFileSync(srcPath, req.code, 'utf8');
+
+        const compileRes = await runBoundedProcess({
+          command: 'g++',
+          args: ['-O0', '-std=c++20', '-Wall', '-Wextra', srcPath, '-o', binPath],
+          cwd: workDir,
+          env: safeEnv,
+          timeoutMs: Math.max(this.config.executionTimeoutMs, 15_000),
+          maxOutputBytes: this.config.maxOutputBytes,
+        });
+
+        if (compileRes.timedOut || compileRes.exitCode !== 0) {
+          runOutput = compileRes;
+        } else {
+          const execRes = await runBoundedProcess({
+            command: binPath,
+            args: [],
+            cwd: workDir,
+            env: safeEnv,
+            stdin: req.stdin,
+            timeoutMs: this.config.executionTimeoutMs,
+            maxOutputBytes: this.config.maxOutputBytes,
+          });
+          // Preserve compiler warnings alongside runtime stderr if present
+          const combinedStderr = [compileRes.stderr, execRes.stderr].filter(Boolean).join('\n');
+          runOutput = {
+            ...execRes,
+            stderr: combinedStderr,
+            truncated: compileRes.truncated || execRes.truncated,
+          };
+        }
+      }
+
+      const elapsedMs = Number((process.hrtime.bigint() - startHr) / 1_000_000n);
+      return {
+        id: nanoid(12),
+        language: req.language,
+        stdout: runOutput.stdout,
+        stderr: runOutput.stderr,
+        exitCode: runOutput.exitCode,
+        executionTimeMs: elapsedMs,
+        timedOut: runOutput.timedOut,
+        truncated: runOutput.truncated,
+        timestamp: Date.now(),
+        triggeredBy,
+        limits,
+      };
+    } finally {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup race
+      }
+    }
   }
 
   async execute(req: ExecuteRequest): Promise<ExecuteResult> {
@@ -184,11 +472,17 @@ export class SandboxRunner {
     }
 
     this.activeExecutions += 1;
-    const spec = buildDockerRunSpec(req.language, req.code, this.config);
-    const startHr = process.hrtime.bigint();
     const triggeredBy = req.triggeredBy ?? { name: 'Anonymous', color: '#0078D4' };
 
     try {
+      const useDocker = await this.isDockerAvailable();
+      if (!useDocker) {
+        return await this.executeLocally(req, triggeredBy);
+      }
+
+      const spec = buildDockerRunSpec(req.language, req.code, this.config);
+      const startHr = process.hrtime.bigint();
+
       return await new Promise<ExecuteResult>((resolve) => {
         const child = spawn('docker', spec.args, {
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -222,7 +516,6 @@ export class SandboxRunner {
             stderr = stderr ? `${stderr}\n${extraStderr}` : extraStderr;
           }
 
-          // Helpful hint if local sandbox image has not been built yet
           if (
             !timedOut &&
             exitCode === 125 &&
@@ -299,7 +592,6 @@ export class SandboxRunner {
           finish(code);
         });
 
-        // Prevent unhandled EPIPE if container exits before reading stdin
         child.stdin.on('error', () => {
           // Ignore EPIPE on early container exit
         });

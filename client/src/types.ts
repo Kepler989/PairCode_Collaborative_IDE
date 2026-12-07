@@ -80,6 +80,7 @@ export interface HealthSnapshot {
   activeExecutions: number;
   docker: {
     dockerReachable: boolean;
+    executionBackend?: 'docker' | 'local';
     images: Record<SupportedLanguage, boolean>;
     error?: string;
   };

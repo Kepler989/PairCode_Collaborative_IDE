@@ -323,11 +323,16 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
               <div className="space-y-3 border-t border-[#2B2B2B] p-3 text-[11px]">
                 <div className="border border-[#2B2B2B] bg-[#1F1F1F] p-2.5">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className="font-semibold text-[#D4D4D4]">Docker Engine</span>
-                    {health?.docker.dockerReachable ? (
+                    <span className="font-semibold text-[#D4D4D4]">
+                      {health?.docker.executionBackend === 'local'
+                        ? 'Process Sandbox'
+                        : 'Docker Engine'}
+                    </span>
+                    {health?.docker.dockerReachable ||
+                    health?.docker.executionBackend === 'local' ? (
                       <span className="inline-flex items-center gap-1 text-[#4EC9B0]">
                         <CheckCircle2 className="h-3 w-3" />
-                        Ready
+                        {health?.docker.executionBackend === 'local' ? 'Local Ready' : 'Ready'}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[#CCA700]">
@@ -342,21 +347,21 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
                       <span className="text-[#CCCCCC]">{health?.persistence ?? 'sqlite'}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Python image</span>
+                      <span>Python runtime</span>
                       <span className={health?.docker.images.python ? 'text-[#4EC9B0]' : 'text-[#F48771]'}>
-                        {health?.docker.images.python ? 'built' : 'missing'}
+                        {health?.docker.images.python ? 'ready' : 'missing'}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Node.js image</span>
+                      <span>Node.js runtime</span>
                       <span className={health?.docker.images.javascript ? 'text-[#4EC9B0]' : 'text-[#F48771]'}>
-                        {health?.docker.images.javascript ? 'built' : 'missing'}
+                        {health?.docker.images.javascript ? 'ready' : 'missing'}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span>C++ image</span>
+                      <span>C++ runtime</span>
                       <span className={health?.docker.images.cpp ? 'text-[#4EC9B0]' : 'text-[#F48771]'}>
-                        {health?.docker.images.cpp ? 'built' : 'missing'}
+                        {health?.docker.images.cpp ? 'ready' : 'missing'}
                       </span>
                     </div>
                   </div>

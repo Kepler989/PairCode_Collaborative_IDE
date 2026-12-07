@@ -1,10 +1,13 @@
 import path from 'node:path';
 
+export type ExecutionMode = 'auto' | 'docker' | 'local';
+
 export interface ServerConfig {
   port: number;
   host: string;
   corsOrigin: string;
   snapshotDir: string;
+  executionMode: ExecutionMode;
   executionTimeoutMs: number;
   maxConcurrentExecutions: number;
   maxCodeBytes: number;
@@ -24,12 +27,20 @@ function parseIntEnv(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function parseExecutionMode(value: string | undefined): ExecutionMode {
+  if (value === 'docker' || value === 'local' || value === 'auto') {
+    return value;
+  }
+  return 'auto';
+}
+
 export function loadConfig(): ServerConfig {
   return {
     port: parseIntEnv(process.env.PORT, 4000),
     host: process.env.HOST ?? '0.0.0.0',
     corsOrigin: process.env.CORS_ORIGIN ?? '*',
     snapshotDir: path.resolve(process.env.SNAPSHOT_DIR ?? path.join(process.cwd(), 'data')),
+    executionMode: parseExecutionMode(process.env.EXECUTION_MODE),
     executionTimeoutMs: parseIntEnv(process.env.EXECUTION_TIMEOUT_MS, 5000),
     maxConcurrentExecutions: parseIntEnv(process.env.MAX_CONCURRENT_EXECUTIONS, 8),
     maxCodeBytes: parseIntEnv(process.env.MAX_CODE_BYTES, 64 * 1024),

@@ -233,4 +233,26 @@ describe('PairCode Server', () => {
     });
     expect(blockedRes.headers['access-control-allow-origin']).toBeUndefined();
   });
+
+  it('executes code with stdin and enforces hard timeout in local fallback mode', async () => {
+    const config = { ...loadConfig(), executionMode: 'local' as const, executionTimeoutMs: 600 };
+    const runner = new SandboxRunner(config);
+
+    const jsRes = await runner.execute({
+      language: 'javascript',
+      code: "const fs = require('node:fs'); const x = fs.readFileSync(0, 'utf8').trim(); console.log('hi ' + x);",
+      stdin: 'PairCode',
+    });
+    expect(jsRes.exitCode).toBe(0);
+    expect(jsRes.timedOut).toBe(false);
+    expect(jsRes.stdout.trim()).toBe('hi PairCode');
+
+    const timeoutRes = await runner.execute({
+      language: 'javascript',
+      code: 'while (true) {}',
+      stdin: '',
+    });
+    expect(timeoutRes.timedOut).toBe(true);
+    expect(timeoutRes.exitCode).toBe(124);
+  });
 });
