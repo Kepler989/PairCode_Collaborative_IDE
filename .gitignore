@@ -2,8 +2,11 @@ node_modules/
 dist/
 .env
 .env.local
+.env.*.local
+.vercel
 *.log
 .DS_Store
+data/
 server/data/
 *.sqlite
 *.sqlite-wal

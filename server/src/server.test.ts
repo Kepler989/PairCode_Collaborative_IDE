@@ -197,4 +197,40 @@ describe('PairCode Server', () => {
     c1.ws.close();
     c2.ws.close();
   });
+
+  it('serves root status probe and validates wildcard/trailing-slash CORS origins', async () => {
+    const snapshotDir = createTempDir();
+    tempDirs.push(snapshotDir);
+    const config = {
+      ...loadConfig(),
+      snapshotDir,
+      corsOrigin: 'https://paircode.vercel.app/, https://*.vercel.app',
+    };
+
+    const app = await buildApp(config, {
+      sandboxRunner: new MockSandboxRunner(config),
+    });
+    apps.push(app);
+
+    const rootRes = await app.fastify.inject({ method: 'GET', url: '/' });
+    expect(rootRes.statusCode).toBe(200);
+    expect(rootRes.json()).toMatchObject({ service: 'paircode-server', status: 'ok' });
+
+    const allowedRes = await app.fastify.inject({
+      method: 'GET',
+      url: '/api/languages',
+      headers: { origin: 'https://paircode-git-main.vercel.app' },
+    });
+    expect(allowedRes.statusCode).toBe(200);
+    expect(allowedRes.headers['access-control-allow-origin']).toBe(
+      'https://paircode-git-main.vercel.app'
+    );
+
+    const blockedRes = await app.fastify.inject({
+      method: 'GET',
+      url: '/api/languages',
+      headers: { origin: 'https://evil.example.com' },
+    });
+    expect(blockedRes.headers['access-control-allow-origin']).toBeUndefined();
+  });
 });

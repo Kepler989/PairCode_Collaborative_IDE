@@ -22,11 +22,11 @@ services:
       context: ./server
       dockerfile: Dockerfile
     ports:
-      - "4000:4000"
+      - "${PORT:-4000}:4000"
     environment:
       - PORT=4000
       - HOST=0.0.0.0
-      - CORS_ORIGIN=http://localhost:5173
+      - CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:5173}
       - SNAPSHOT_DIR=/app/data
       - SANDBOX_PYTHON_IMAGE=paircode-sandbox-python:latest
       - SANDBOX_NODE_IMAGE=paircode-sandbox-node:latest

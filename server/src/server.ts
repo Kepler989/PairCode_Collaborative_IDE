@@ -48,6 +48,36 @@ export interface AppInstance {
   close(): Promise<void>;
 }
 
+function buildCorsOriginValidator(corsOrigin: string) {
+  if (corsOrigin.trim() === '*') {
+    return true;
+  }
+
+  const patterns = corsOrigin
+    .split(',')
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  return (origin: string | undefined, cb: (err: Error | null, allow: boolean) => void) => {
+    if (!origin) {
+      cb(null, true);
+      return;
+    }
+    const normalized = origin.replace(/\/+$/, '');
+    const allowed = patterns.some((pattern) => {
+      if (pattern === '*') return true;
+      if (pattern.includes('*')) {
+        const escaped = pattern
+          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '[^/]+');
+        return new RegExp(`^${escaped}$`, 'i').test(normalized);
+      }
+      return normalized.toLowerCase() === pattern.toLowerCase();
+    });
+    cb(null, allowed);
+  };
+}
+
 export async function buildApp(
   config: ServerConfig,
   overrides?: {
@@ -61,13 +91,21 @@ export async function buildApp(
   });
 
   await fastify.register(cors, {
-    origin: config.corsOrigin === '*' ? true : config.corsOrigin.split(',').map((s) => s.trim()),
+    origin: buildCorsOriginValidator(config.corsOrigin),
     methods: ['GET', 'POST', 'OPTIONS'],
   });
 
   const snapshotStore = overrides?.snapshotStore ?? (await createSnapshotStore(config.snapshotDir));
   const roomManager = new YjsRoomManager(snapshotStore, config.roomIdleUnloadMs);
   const sandboxRunner = overrides?.sandboxRunner ?? new SandboxRunner(config);
+
+  // Root status endpoint (useful for hosting platform health probes)
+  fastify.get('/', async () => ({
+    service: 'paircode-server',
+    status: 'ok',
+    health: '/api/health',
+    websocket: '/ws/:roomId',
+  }));
 
   // REST API routes
   fastify.get('/api/health', async () => {

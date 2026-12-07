@@ -168,6 +168,34 @@ You can verify these controls directly inside the IDE using the **Explorer → I
 
 ---
 
+## Deployment (Vercel Frontend + External Backend)
+
+Because Vercel serves static SPAs and serverless functions (and does not support persistent WebSocket servers or Docker-in-Docker), deploy PairCode in two parts:
+
+### 1. Deploy the Backend (`/server`)
+
+**For full sandboxed Docker execution + WebSockets (recommended):** Deploy on any Docker-capable Linux VPS (DigitalOcean Droplet, Hetzner, AWS EC2, or Oracle Cloud VM) behind HTTPS (Caddy or Nginx + Let's Encrypt):
+
+```bash
+git clone <your-repo-url>
+cd collaborative_env
+./sandboxes/build.sh
+CORS_ORIGIN="https://your-app.vercel.app,https://*.vercel.app" docker compose up -d --build server
+```
+
+**For quick PaaS hosting (Render / Railway):** You can deploy `/server` directly using `server/Dockerfile` with `CORS_ORIGIN=https://your-app.vercel.app,https://*.vercel.app`. Real-time CRDT editing, cursors, and room sync work immediately over `wss://`, though Docker sandbox execution requires a Docker-capable host with `/var/run/docker.sock`.
+
+### 2. Deploy the Frontend (`/client`) on Vercel
+
+1. Push your repo to GitHub and import it in [Vercel](https://vercel.com/new).
+2. Leave **Root Directory** at `.` (uses root `vercel.json`) **or** set **Root Directory** to `client` (uses `client/vercel.json`) — both work automatically.
+3. Add the environment variables in **Vercel Project Settings → Environment Variables**:
+   - `VITE_API_URL` = `https://your-backend-domain.com` (no trailing slash)
+   - `VITE_WS_URL` = `wss://your-backend-domain.com` (optional — automatically derived from `VITE_API_URL` if omitted)
+4. Click **Deploy**, then update `CORS_ORIGIN` on your backend to include your Vercel production URL (e.g. `https://your-project.vercel.app`).
+
+---
+
 ## Environment Variables (`server`)
 
 | Variable | Default | Description |
